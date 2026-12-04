@@ -1,6 +1,6 @@
 //go:build windows
 
-package app
+package main
 
 import (
 	"crypto/sha256"
@@ -31,14 +31,24 @@ const (
 	certEncodingType           = 0x00000001 | 0x00010001
 )
 
-// CertContext mirrors the Windows CERT_CONTEXT layout. It is exported only
-// for layout verification by tests in this module.
-type CertContext struct {
-	DwCertEncodingType uint32
-	PbCertEncoded      *byte
-	CbCertEncoded      uint32
-	PCertInfo          unsafe.Pointer
-	HCertStore         uintptr
+// certContext 必须与 Windows CERT_CONTEXT 结构体严格对齐：
+//
+//	typedef struct _CERT_CONTEXT {
+//	  DWORD      dwCertEncodingType;  // offset 0
+//	  BYTE       *pbCertEncoded;      // offset 8  (x64 对齐)
+//	  DWORD      cbCertEncoded;       // offset 16
+//	  PCCERT_CONTEXT pCertInfo;       // offset 24
+//	  HCERTSTORE hCertStore;          // offset 32
+//	} CERT_CONTEXT;
+//
+// 少写 dwCertEncodingType 会让 cbCertEncoded 读到 0x00010001（65537），
+// 指纹比对永远失败，且 unsafe.Slice 会越界读 64KB 导致偶发崩溃。
+type certContext struct {
+	dwCertEncodingType uint32
+	pbCertEncoded      *byte
+	cbCertEncoded      uint32
+	pCertInfo          unsafe.Pointer
+	hCertStore         uintptr
 }
 
 type windowsTrust struct{}
@@ -104,11 +114,13 @@ func isTrustedInUserRoot(caPEM []byte) bool {
 	ctx, _, _ := procCertEnumCertificatesInStore.Call(store, 0)
 	for ctx != 0 {
 		// CertEnumCertificatesInStore returns an opaque context handle encoded as uintptr; this reconversion is required by the Windows API (go vet unsafeptr false positive).
-		cc := (*CertContext)(unsafe.Pointer(ctx))
-		if cc.PbCertEncoded != nil && cc.CbCertEncoded > 0 {
-			der := unsafe.Slice(cc.PbCertEncoded, cc.CbCertEncoded)
+		cc := (*certContext)(unsafe.Pointer(ctx))
+		if cc.pbCertEncoded != nil && cc.cbCertEncoded > 0 {
+			der := unsafe.Slice(cc.pbCertEncoded, cc.cbCertEncoded)
 			s := sha256.Sum256(der)
 			if hex.EncodeToString(s[:]) == fingerprint {
+				// 匹配成功时不会再调用 Enum 推进游标，必须手动释放上下文，
+				// 否则每次启动都会泄漏一个 CERT_CONTEXT。
 				procCertFreeCertificateContext.Call(ctx)
 				return true
 			}
@@ -131,9 +143,9 @@ func (windowsTrust) Remove(rec *opstate.TrustRecord) error {
 	ctx, _, _ := procCertEnumCertificatesInStore.Call(store, 0)
 	for ctx != 0 {
 		// CertEnumCertificatesInStore returns an opaque context handle encoded as uintptr; this reconversion is required by the Windows API (go vet unsafeptr false positive).
-		cc := (*CertContext)(unsafe.Pointer(ctx))
-		if cc.PbCertEncoded != nil && cc.CbCertEncoded > 0 {
-			der := unsafe.Slice(cc.PbCertEncoded, cc.CbCertEncoded)
+		cc := (*certContext)(unsafe.Pointer(ctx))
+		if cc.pbCertEncoded != nil && cc.cbCertEncoded > 0 {
+			der := unsafe.Slice(cc.pbCertEncoded, cc.cbCertEncoded)
 			sum := sha256.Sum256(der)
 			if hex.EncodeToString(sum[:]) == rec.Fingerprint {
 				ret, _, callErr := procCertDeleteCertificateFromStore.Call(ctx)
@@ -147,19 +159,3 @@ func (windowsTrust) Remove(rec *opstate.TrustRecord) error {
 	}
 	return nil
 }
-
-// OpenUserRootStore exposes the current user's ROOT store for tests.
-func OpenUserRootStore() uintptr { return openUserRootStore() }
-
-// CloseUserRootStore closes a store opened by OpenUserRootStore.
-func CloseUserRootStore(store uintptr) { procCertCloseStore.Call(store, 0) }
-
-// EnumerateFirstUserRootCert returns the first certificate context handle in a
-// store, or 0 when the store is empty. For tests only.
-func EnumerateFirstUserRootCert(store uintptr) uintptr {
-	ctx, _, _ := procCertEnumCertificatesInStore.Call(store, 0)
-	return ctx
-}
-
-// FreeUserRootCertContext frees a context returned by EnumerateFirstUserRootCert.
-func FreeUserRootCertContext(ctx uintptr) { procCertFreeCertificateContext.Call(ctx) }

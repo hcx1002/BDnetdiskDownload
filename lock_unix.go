@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package app
+package main
 
 import (
 	"errors"

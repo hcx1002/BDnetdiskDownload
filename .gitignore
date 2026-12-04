@@ -19,3 +19,12 @@ coverage.*
 # OS
 Thumbs.db
 Desktop.ini
+
+# Local agent workspace data (NOT source code, never publish)
+.workbuddy-ai/
+
+# Local runtime artifacts
+ca.pem
+ca-key.pem
+run.log
+*.speedup-backup

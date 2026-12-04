@@ -1,4 +1,4 @@
-package app
+package main
 
 import (
 	"fmt"
@@ -39,7 +39,7 @@ func printDisclaimer() {
 
 func requireConsent() bool {
 	fmt.Print("输入“同意”或 yes 并回车以继续，其他输入将退出：")
-	line, err := StdinReader.ReadString('\n')
+	line, err := stdinReader.ReadString('\n')
 	if err != nil && line == "" {
 		return false
 	}

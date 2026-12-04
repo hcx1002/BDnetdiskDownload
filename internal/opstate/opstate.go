@@ -48,7 +48,17 @@ type Operation struct {
 	Trust         []TrustRecord   `json:"trust,omitempty"`
 	Processes     []ProcessRecord `json:"processes,omitempty"`
 	Hosts         *HostsRecord    `json:"hosts,omitempty"`
+	Proxy         *SystemProxy    `json:"proxy,omitempty"`
 	Status        Status          `json:"status"`
+}
+
+// SystemProxy tracks the WinINET proxy override used to route the client into
+// the local MITM without terminating its (self-protected) processes.
+type SystemProxy struct {
+	Enable   bool   `json:"enable"`
+	Server   string `json:"server"`
+	Modified bool   `json:"modified"`
+	Restored bool   `json:"restored,omitempty"`
 }
 
 // ClientInfo identifies the client installation this run is acting on.

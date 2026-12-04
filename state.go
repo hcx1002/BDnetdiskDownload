@@ -1,4 +1,4 @@
-package app
+package main
 
 import (
 	"crypto/sha256"
@@ -12,10 +12,10 @@ import (
 	"fuck_baidunetdisk/internal/opstate"
 )
 
-// RestoreOperationConfig rolls back the runtime configuration recorded in a
+// restoreOperationConfig rolls back the runtime configuration recorded in a
 // journal. It does not remove system trust entries and does not delete the
 // journal; callers remove the journal only after every step succeeds.
-func RestoreOperationConfig(op *opstate.Operation) error {
+func restoreOperationConfig(op *opstate.Operation) error {
 	if op == nil {
 		return nil
 	}
@@ -24,6 +24,9 @@ func RestoreOperationConfig(op *opstate.Operation) error {
 		if err := restoreHostsRecord(op.Hosts); err != nil {
 			errs = append(errs, fmt.Errorf("恢复 hosts 失败：%w", err))
 		}
+	}
+	if err := restoreSystemProxyRecord(op.Proxy); err != nil {
+		errs = append(errs, fmt.Errorf("恢复系统代理失败：%w", err))
 	}
 	if err := restoreFileRecords(op.Files); err != nil {
 		errs = append(errs, err)
@@ -89,6 +92,26 @@ func recordedProcesses(op *opstate.Operation) []ProcessInfo {
 	}
 	var out []ProcessInfo
 	for _, p := range op.Processes {
+		for _, pid := range p.PIDs {
+			if pid > 0 {
+				out = append(out, ProcessInfo{PID: pid, Exe: p.Exe, User: p.User})
+			}
+		}
+	}
+	return out
+}
+
+// startedProcesses returns only the processes this run launched itself, so a
+// takeover that never terminated the client does not try to kill it on exit.
+func startedProcesses(op *opstate.Operation) []ProcessInfo {
+	if op == nil {
+		return nil
+	}
+	var out []ProcessInfo
+	for _, p := range op.Processes {
+		if !p.Started {
+			continue
+		}
 		for _, pid := range p.PIDs {
 			if pid > 0 {
 				out = append(out, ProcessInfo{PID: pid, Exe: p.Exe, User: p.User})

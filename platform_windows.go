@@ -1,6 +1,6 @@
 //go:build windows
 
-package app
+package main
 
 import (
 	"errors"
@@ -124,11 +124,12 @@ func (windowsProcess) FindRunning(user, exe string) ([]ProcessInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := strings.ToLower(filepath.Dir(exe))
+	root := strings.ToLower(strings.TrimRight(filepath.Dir(exe), `\`))
 	helpers := map[string]bool{
-		"baidunetdisk.exe":      true,
-		"baidunetdiskunite.exe": true,
-		"baidunetdiskhost.exe":  true,
+		"baidunetdisk.exe":       true,
+		"baidunetdiskunite.exe":  true,
+		"baidunetdiskhost.exe":   true,
+		"baidunetdiskrender.exe": true,
 	}
 	var out []ProcessInfo
 	for _, p := range procs {
@@ -136,7 +137,14 @@ func (windowsProcess) FindRunning(user, exe string) ([]ProcessInfo, error) {
 			out = append(out, p)
 			continue
 		}
-		if dir != "" && strings.ToLower(filepath.Dir(p.Exe)) == dir && helpers[strings.ToLower(filepath.Base(p.Exe))] {
+		if root == "" {
+			continue
+		}
+		// 8.x keeps its network stack under <root>\module\BrowserEngine, so the
+		// install root must be matched as a prefix rather than an exact directory
+		// match. Missing those processes leaves the old proxy config live and the
+		// MITM never sees a single request.
+		if strings.HasPrefix(strings.ToLower(p.Exe), root+`\`) && helpers[strings.ToLower(filepath.Base(p.Exe))] {
 			out = append(out, p)
 		}
 	}

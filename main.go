@@ -144,16 +144,13 @@ func runMain() int {
 		return ExitFailure
 	}
 
-	lock, err := AcquireLock(appDir())
-	if err != nil {
-		if errors.Is(err, ErrLocked) {
-			fmt.Println("已有一个实例在运行，请先退出该实例。")
-		} else {
-			fmt.Println("获取单实例锁失败：", err)
-		}
+	lock, ok := acquireAppLock()
+	if !ok {
 		return ExitFailure
 	}
 	defer lock.Release()
+	saveInstanceInfo(os.Getpid(), 0)
+	defer clearInstanceInfo()
 
 	if err := prepareState(); err != nil {
 		fmt.Println("恢复上次未完成操作失败：", err)
@@ -604,6 +601,11 @@ func clientCandidates() []string {
 				candidates = append(candidates,
 					drive+dir+"\\"+vendor+"\\BaiduNetdisk\\BaiduNetdisk.exe")
 			}
+			// 7.x 的安装包把程序直接放在 <drive>:\Program Files\BaiduNetdisk，
+			// 没有厂商中间层，上面的 vendor 循环永远覆盖不到这种布局。
+			candidates = append(candidates,
+				drive+dir+"\\BaiduNetdisk\\BaiduNetdisk.exe",
+				drive+dir+"\\BaiduNetdiskX\\BaiduNetdisk.exe")
 		}
 	}
 	return candidates
@@ -792,13 +794,8 @@ func migrateLegacy() error {
 }
 
 func runRestore() int {
-	lock, err := AcquireLock(appDir())
-	if err != nil {
-		if errors.Is(err, ErrLocked) {
-			fmt.Println("已有一个实例在运行，拒绝恢复。请先退出该实例。")
-		} else {
-			fmt.Println("获取单实例锁失败：", err)
-		}
+	lock, ok := acquireAppLock()
+	if !ok {
 		return ExitFailure
 	}
 	defer lock.Release()
@@ -921,13 +918,8 @@ func runUninstall(yes bool) int {
 		}
 	}
 
-	lock, err := AcquireLock(appDir())
-	if err != nil {
-		if errors.Is(err, ErrLocked) {
-			fmt.Println("已有一个实例在运行，拒绝卸载。请先退出该实例。")
-		} else {
-			fmt.Println("获取单实例锁失败：", err)
-		}
+	lock, ok := acquireAppLock()
+	if !ok {
 		return ExitFailure
 	}
 	defer lock.Release()

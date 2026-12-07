@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -35,6 +35,52 @@ type uiServer struct {
 	running bool
 	errMsg  string
 	exitCh  chan struct{}
+	// lastSeen/streams let the headless build notice that every browser page
+	// was closed. Without that the process would hold the single-instance
+	// mutex forever and the next launch could only say "already running".
+	lastSeen atomic.Int64
+	streams  atomic.Int32
+	exitOnce sync.Once
+}
+
+// requestExit closes exitCh at most once; /api/exit and the idle watchdog race.
+func (s *uiServer) requestExit() {
+	s.exitOnce.Do(func() { close(s.exitCh) })
+}
+
+// touch records panel activity so the watchdog can tell "idle" from "closed".
+func (s *uiServer) touch(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.lastSeen.Store(time.Now().Unix())
+		next.ServeHTTP(w, r)
+	})
+}
+
+// watchIdleExit exits the headless process once the panel has been closed and
+// idle for long enough. Takeover in progress always wins over the timeout.
+func (s *uiServer) watchIdleExit() {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.exitCh:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			running := s.running
+			s.mu.Unlock()
+			if running || s.streams.Load() > 0 {
+				continue
+			}
+			last := s.lastSeen.Load()
+			if last == 0 || time.Since(time.Unix(last, 0)) < 2*time.Minute {
+				continue
+			}
+			logLine("控制面板已关闭且空闲超过 2 分钟，自动退出以释放单实例锁")
+			s.requestExit()
+			return
+		}
+	}
 }
 
 func (s *uiServer) statusJSON() map[string]any {
@@ -253,11 +299,7 @@ func (s *uiServer) handleExit(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true})
-	select {
-	case <-s.exitCh:
-	default:
-		close(s.exitCh)
-	}
+	s.requestExit()
 }
 
 func writeSSE(w http.ResponseWriter, line string) {
@@ -282,6 +324,8 @@ func (s *uiServer) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	ch, cancel := subscribeLogs()
 	defer cancel()
+	s.streams.Add(1)
+	defer s.streams.Add(-1)
 
 	keepAlive := time.NewTicker(20 * time.Second)
 	defer keepAlive.Stop()
@@ -308,16 +352,12 @@ func (s *uiServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 // runUI serves the local control panel and drives the same app lifecycle the
 // console uses. It blocks until the user closes the panel.
 func runUI(seconds int) int {
-	lock, err := AcquireLock(appDir())
-	if err != nil {
-		if errors.Is(err, ErrLocked) {
-			notifyUser("已有一个实例在运行。\n请在浏览器页面点“退出程序”，或结束已有进程后再试。")
-		} else {
-			notifyUser("获取单实例锁失败：" + err.Error())
-		}
+	lock, ok := acquireAppLock()
+	if !ok {
 		return ExitFailure
 	}
 	defer lock.Release()
+	defer clearInstanceInfo()
 
 	if err := prepareState(); err != nil {
 		notifyUser("恢复上次未完成操作失败：" + err.Error())
@@ -342,14 +382,19 @@ func runUI(seconds int) int {
 	url := "http://" + ln.Addr().String() + "/"
 	logLine("控制面板已监听 %s", url)
 	fmt.Println("控制面板已启动：", url)
+	if addr, isTCP := ln.Addr().(*net.TCPAddr); isTCP {
+		saveInstanceInfo(os.Getpid(), addr.Port)
+	}
+	s.lastSeen.Store(time.Now().Unix())
 	if consoleWindowHandle() == 0 {
 		fmt.Println("浏览器已打开，操作完成后点页面右上角“退出程序”。")
+		go s.watchIdleExit()
 	} else {
 		fmt.Println("关闭浏览器页面后，回到本窗口按回车退出。")
 	}
 	openBrowser(url)
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: s.touch(mux)}
 
 	// 退出等待放在独立协程，主协程留在 Serve 里阻塞。
 	// 若主协程直接阻塞在通道上，无控制台版本会被 runtime 判为死锁而静默退出。

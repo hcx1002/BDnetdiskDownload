@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -376,12 +377,13 @@ func runGUI(seconds int) int {
 	// Win32 窗口与消息循环必须固定在同一个 OS 线程上，否则窗口会出现"无响应"。
 	runtime.LockOSThread()
 
-	lock, err := AcquireLock(appDir())
-	if err != nil {
-		messageBox("获取单实例锁失败：" + err.Error())
+	lock, ok := acquireAppLock()
+	if !ok {
 		return ExitFailure
 	}
 	defer lock.Release()
+	saveInstanceInfo(os.Getpid(), 0)
+	defer clearInstanceInfo()
 
 	if err := prepareState(); err != nil {
 		messageBox("恢复上次未完成操作失败：" + err.Error())
